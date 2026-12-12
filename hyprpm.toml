@@ -3,6 +3,7 @@ name = "hyprspaceflow"
 authors = ["predmore"]
 commit_pins = [
   ["efb50993780079460b0cbed1363e2166a2de1d9f", "2b84e75f54992130e83493a77187d489a93f1f5d"],
+  ["11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947", "54fd000d7b0f336576184790c666c06f49ec5a2d"],
 ]
 
 [hyprspaceflow]
