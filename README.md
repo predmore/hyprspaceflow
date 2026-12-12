@@ -13,10 +13,11 @@ current position, before Hyprland classifies the horizontal direction. No timer
 polls while idle, no external gesture daemon, and
 no machine-code hooks are used.
 
-**Early experimental release.** Built and replay-tested against **Hyprland
-0.56.2**, commit `efb50993780079460b0cbed1363e2166a2de1d9f`, with Lua configuration.
-Hyprland's C++ ABI changes between builds. Rebuild after upgrading Hyprland;
-the plugin refuses to load when the header ABI differs from the compositor.
+This source builds against **Hyprland 0.57.2** and was replay-tested on commit
+`11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947` with Lua configuration. For Hyprland
+0.56.2, use the [v0.2.0 release](https://github.com/predmore/hyprspaceflow/releases/tag/v0.2.0).
+Hyprland's C++ ABI changes between builds. Use `make -B` to rebuild after an
+upgrade. The plugin checks that the header ABI matches the running compositor.
 
 ## Build
 
@@ -38,7 +39,7 @@ The default install paths are `~/.local/lib/hyprspaceflow/hyprspaceflow.so` and
 Builds replace the shared library atomically; an already loaded copy keeps
 running until explicitly unloaded or the compositor restarts.
 
-For hyprpm:
+For published Hyprland versions with a matching entry in `hyprpm.toml`:
 
 ```sh
 hyprpm add https://github.com/predmore/hyprspaceflow
@@ -119,7 +120,8 @@ chasing it through a compositor animation.
 
 ## Workspace behavior
 
-- Existing ordinary workspaces on the originating monitor, sorted by ID.
+- Existing ordinary workspaces on the originating monitor. Named workspaces
+  come first, newest first, followed by numbered workspaces in ID order.
 - No wraparound, implicit workspace creation, or transfer to another monitor.
 - Horizontal native scrolling layouts are traversed from their left edge to
   their right edge. Reversed horizontal tapes are supported too.

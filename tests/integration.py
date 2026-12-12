@@ -230,4 +230,39 @@ assert(hl.get_active_workspace().id == {expected_workspace}, "settled to wrong w
 assert(math.abs(flow_test_page(1).tape-flow_test_edge)<.1, "returned to start of outgoing workspace")
 ''')
 
+case('continuous travel spans named and numbered workspaces', '''
+local p = hl.plugin.hyprspaceflow
+for _, name in ipairs({"flow-older", "flow-newer"}) do
+  hl.workspace_rule({workspace="name:" .. name, persistent=true})
+  hl.dispatch(hl.dsp.focus({workspace="name:" .. name}))
+  assert(hl.get_active_workspace().addressable_name == name)
+end
+assert(p.start({time_ms=12000}))
+local named = {}
+for _, page in ipairs(p.status().pages) do
+  if page.id == nil then named[page.address] = page end
+end
+local newer, older = named["flow-newer"], named["flow-older"]
+local numbered = flow_test_page(1)
+assert(newer.start < older.start and older.start < numbered.start, "named workspace order changed")
+p.update({time_ms=12010,delta={x=p.status().position-older.start}})
+assert(hl.get_active_workspace().addressable_name == "flow-older", "could not reach an older named workspace")
+p.update({time_ms=12020,delta={x=p.status().position-numbered.start}})
+assert(hl.get_active_workspace().id == 1, "could not reach a numbered workspace")
+p.update({time_ms=12030,delta={x=p.status().position-newer.start}})
+assert(hl.get_active_workspace().addressable_name == "flow-newer", "could not return to a named workspace")
+p.cancel()
+local settled = p.status()
+assert(settled.phase == "idle" and not settled.scanout_blocked)
+for _, page in ipairs(settled.pages) do
+  if page.address == "flow-older" or page.address == "flow-newer" or page.id == 1 then
+    assert(not page.forced and math.abs(page.render_x) < .1, "workspace presentation leaked")
+  end
+end
+for _, name in ipairs({"flow-older", "flow-newer"}) do
+  hl.workspace_rule({workspace="name:" .. name, persistent=false})
+end
+hl.dispatch(hl.dsp.focus({workspace="1"}))
+''')
+
 print('All compositor integration checks passed.')

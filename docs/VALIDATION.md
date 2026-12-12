@@ -6,6 +6,18 @@ Environment: Arch Linux on AArch64, GCC 16.1.1, Lua 5.5.1, Hyprland 0.56.2
 (`efb50993780079460b0cbed1363e2166a2de1d9f`). The plugin is original code
 under the MIT license; Hyprland sources were consulted for API behavior.
 
+## Hyprland 0.57.2
+
+The port was tested on Arch Linux on AArch64 against Hyprland commit
+`11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947`. The portable motion suite and both
+compositor replay suites passed in a disposable instance. The integration
+suite also traversed named and numbered workspaces in both directions.
+
+A captured frame halfway between two fullscreen Foot windows showed both
+workspaces at once. Replay covered focus, interruption, and plugin reload and
+unload. The nested backend did not exercise physical touchpad input or DRM
+direct scanout.
+
 ## Portable motion
 
 `make test`: **40,254 checks passed**, including 20,000 seeded randomized

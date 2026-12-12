@@ -4,8 +4,7 @@
 #include <hyprland/src/config/ConfigValue.hpp>
 #include <hyprland/src/config/values/types/BoolValue.hpp>
 #include <hyprland/src/config/values/types/FloatValue.hpp>
-#include <hyprland/src/desktop/Workspace.hpp>
-#include <hyprland/src/desktop/view/Window.hpp>
+#include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/desktop/state/FocusState.hpp>
 #include <hyprland/src/event/EventBus.hpp>
 #include <hyprland/src/layout/algorithm/Algorithm.hpp>
@@ -19,10 +18,13 @@
 #include <hyprland/src/output/Monitor.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/state/WorkspaceState.hpp>
+#include <hyprland/src/workspace/HLWorkspace.hpp>
 
 #include <lua.hpp>
+#include <algorithm>
 #include <chrono>
 #include <memory>
+#include <ranges>
 #include <stdexcept>
 
 namespace {
@@ -35,9 +37,10 @@ SP<Config::Values::CFloatValue> sensitivity, acceleration, accelSpeed, friction,
 SP<Config::Values::CBoolValue> snapColumns, reverse;
 
 Scrolling* scrolling(const PHLWORKSPACE& ws) {
-    if (!ws || !ws->m_space || !ws->m_space->algorithm())
+    const auto space = ws ? ws->space() : nullptr;
+    if (!space || !space->algorithm())
         return nullptr;
-    return dynamic_cast<Scrolling*>(ws->m_space->algorithm()->tiledAlgo().get());
+    return dynamic_cast<Scrolling*>(space->algorithm()->tiledAlgo().get());
 }
 
 SP<ScrollData> scrollData(Scrolling* algorithm) {
@@ -70,8 +73,8 @@ class Runtime {
     bool active = false, applying = false, hasTime = false, geometryDirty = false, awaitingGesture = false;
     uint32_t gestureFingers = 3;
     const char* lastStop = "none";
-    bool scanoutOverride = false, scanoutPrevious = false;
-    UP<SEventLoopDoLaterLock> scanoutLater;
+    PHLMONITORREF compositingOverride;
+    UP<SEventLoopDoLaterLock> compositingLater;
     UP<SEventLoopDoLaterLock> focusLater;
     UP<SEventLoopDoLaterLock> topologyLater;
     PHLMONITORREF pendingFocusMonitor;
@@ -81,18 +84,19 @@ class Runtime {
     Runtime() {
         auto& events = Event::bus()->m_events;
         listeners.emplace_back(events.render.preChecks.listen([this](PHLMONITOR m) {
-            scanoutLater.reset();
-            restoreScanout();
-            if (!active || m != monitor.lock()) return;
-            // Keep this override inside a single synchronous render check,
-            // rather than restoring a stale global snapshot after a long swipe.
-            scanoutPrevious = g_pHyprRenderer->m_directScanoutBlocked;
-            scanoutOverride = true;
-            g_pHyprRenderer->m_directScanoutBlocked = true;
-            scanoutLater = g_pEventLoopManager->doLaterLock([this]() { restoreScanout(); });
+            restoreCompositing();
+            if (!active || m != monitor.lock() || !m->m_solitaryClient) return;
+            // A fullscreen scanout or solitary-window render would skip the
+            // composited scene while the swipe is drawing adjacent workspaces.
+            m->m_solitaryClient.reset();
+            compositingOverride = m;
+            compositingLater = g_pEventLoopManager->doLaterLock([this]() { restoreCompositing(); });
+        }));
+        listeners.emplace_back(events.render.stage.listen([this](const Event::SRenderStageEvent& event) {
+            if (event.stage == RENDER_POST && event.monitor == compositingOverride.lock())
+                restoreCompositing();
         }));
         listeners.emplace_back(events.render.pre.listen([this](PHLMONITOR m) {
-            restoreScanout(); // The scanout gate has passed; other plugins own their state again.
             if (!active || m != monitor.lock())
                 return;
             if (!prepare()) {
@@ -151,7 +155,8 @@ class Runtime {
             // lock, then let the native layout reveal their chosen window.
             const auto ws = w->m_workspace;
             abort(false, false, "explicit_focus");
-            if (ws && ws->m_space) ws->m_space->recalculate(Layout::RECALCULATE_REASON_WORKSPACE_CHANGE);
+            if (const auto space = ws ? ws->space() : nullptr)
+                space->recalculate(Layout::RECALCULATE_REASON_WORKSPACE_CHANGE);
         }));
         listeners.emplace_back(events.input.keyboard.key.listen([this](IKeyboard::SKeyEvent, Event::SCallbackInfo&) { stopForInput(); }));
         listeners.emplace_back(events.input.mouse.button.listen([this](IPointer::SButtonEvent, Event::SCallbackInfo&) { stopForInput(); }));
@@ -163,16 +168,17 @@ class Runtime {
 
     ~Runtime() {
         topologyLater.reset();
-        scanoutLater.reset();
-        restoreScanout();
+        restoreCompositing();
         flushFocus();
         if (active) finish();
     }
 
-    void restoreScanout() {
-        if (!scanoutOverride) return;
-        g_pHyprRenderer->m_directScanoutBlocked = scanoutPrevious;
-        scanoutOverride = false;
+    void restoreCompositing() {
+        const auto m = compositingOverride.lock();
+        compositingOverride.reset();
+        compositingLater.reset();
+        if (m && m->m_enabled)
+            m->recheckSolitary();
     }
 
     static void releaseController(const Workspace& state) {
@@ -232,7 +238,7 @@ class Runtime {
             for (size_t i : {anchor.left, anchor.right}) {
                 const auto& state = workspaces[i];
                 const auto ws = state.workspace.lock();
-                if (!::valid(ws) || (state.hadData && (!state.data || scrollData(scrolling(ws)) != state.data.lock())))
+                if (!ws || (state.hadData && (!state.data || scrollData(scrolling(ws)) != state.data.lock())))
                     return false;
                 if (const auto data = state.data.lock(); data && (data->columns.size() != state.columns || std::abs(data->maxWidth() - state.extent) > .1))
                     return false;
@@ -248,7 +254,7 @@ class Runtime {
         for (size_t i = 0; i < workspaces.size(); ++i) {
             auto state = workspaces[i];
             const auto ws = state.workspace.lock();
-            if (!::valid(ws) || ws->m_monitor.lock() != monitor.lock()) {
+            if (!ws || ws->m_monitor.lock() != monitor.lock()) {
                 if (ws == left || ws == right) return false;
                 releaseController(workspaces[i]);
                 releaseVisual(workspaces[i]);
@@ -349,11 +355,13 @@ class Runtime {
             motion = {};
             motion.path.gap = std::max(1.0, m->m_size.x);
             std::vector<PHLWORKSPACE> ordered;
-            for (const auto& ws : State::workspaceState()->workspaces()) {
-                if (ws->m_monitor.lock() == m && !ws->m_isSpecialWorkspace)
+            // Named workspaces used to have decreasing negative IDs. Preserve
+            // their newest-first order as numbered workspaces sort by ID.
+            for (const auto& ws : State::workspaceState()->workspaces() | std::views::reverse) {
+                if (ws->m_monitor.lock() == m && ws->type() == ::Workspace::eWorkspaceType::NORMAL)
                     ordered.push_back(ws.lock());
             }
-            std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) { return a->m_id < b->m_id; });
+            std::stable_sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) { return a->numberedID() < b->numberedID(); });
             for (const auto& ws : ordered) {
                 Workspace state;
                 state.retained = ws;
@@ -526,7 +534,7 @@ class Runtime {
         active = false;
         awaitingGesture = false;
         geometryDirty = false;
-        restoreScanout();
+        restoreCompositing();
         motion.phase = flow::Phase::Idle;
         workspaces.clear();
         damage();
@@ -535,7 +543,7 @@ class Runtime {
     }
 
     static void focusWorkspace(const PHLMONITOR& m, const PHLWORKSPACE& ws) {
-        if (!m || !::valid(ws) || m->m_activeWorkspace != ws || m->m_activeSpecialWorkspace ||
+        if (!m || !ws || m->m_activeWorkspace != ws || m->m_activeSpecialWorkspace ||
             Desktop::focusState()->monitor() != m || (g_pSessionLockManager && g_pSessionLockManager->isSessionLocked()))
             return;
         if (const auto fullscreen = Fullscreen::controller()->getFullscreenWindow(ws)) {
@@ -682,15 +690,18 @@ int status(lua_State* L) {
     const char* phases[] = {"idle", "dragging", "coasting", "settling"};
     lua_pushstring(L, phases[runtime ? static_cast<int>(runtime->motion.phase) : 0]); lua_setfield(L, -2, "phase");
     lua_pushinteger(L, runtime ? runtime->workspaces.size() : 0); lua_setfield(L, -2, "workspaces");
-    lua_pushboolean(L, g_pHyprRenderer->m_directScanoutBlocked); lua_setfield(L, -2, "scanout_blocked");
+    lua_pushboolean(L, runtime && runtime->compositingOverride); lua_setfield(L, -2, "scanout_blocked");
     lua_pushboolean(L, runtime && runtime->active); lua_setfield(L, -2, "compositing_required");
     lua_pushnumber(L, runtime ? runtime->motion.path.gap : 0); lua_setfield(L, -2, "viewport");
     lua_newtable(L);
     int index = 1;
     for (const auto& ws : State::workspaceState()->workspaces()) {
-        if (ws->m_isSpecialWorkspace) continue;
+        if (ws->type() == ::Workspace::eWorkspaceType::SPECIAL) continue;
         lua_newtable(L);
-        lua_pushinteger(L, ws->m_id); lua_setfield(L, -2, "id");
+        if (const auto id = ws->numberedID()) {
+            lua_pushinteger(L, *id); lua_setfield(L, -2, "id");
+        }
+        lua_pushstring(L, ws->addressableName().c_str()); lua_setfield(L, -2, "address");
         lua_pushnumber(L, ws->m_renderOffset->value().x); lua_setfield(L, -2, "render_x");
         lua_pushboolean(L, ws->m_forceRendering); lua_setfield(L, -2, "forced");
         lua_pushnumber(L, ws->m_alpha->value()); lua_setfield(L, -2, "alpha");
